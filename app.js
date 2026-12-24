@@ -607,9 +607,14 @@ function vMetas(){
 
 /* ---------- Notas y copia de seguridad ---------- */
 function dias(a){if(!a)return null;return Math.round((TODAY-new Date(a+'T00:00:00'))/86400000)}
+function driveBloque(){
+  var c=drCfg(),m=drMsg?'<p class="note" role="status" style="margin-top:.5rem">'+esc(drMsg)+'</p>':'';
+  if(c)return '<p class="note" style="margin-top:0">Conectado a tu carpeta <b>Mi Espacio · Memoria</b> de Google Drive. «Guardar en Drive» guarda la copia allí y, además, se hace una copia sola cada día al abrir la app.</p>'+m+'<div class="row" style="margin-top:.6rem"><button class="btn" data-act="dr-rest">Restaurar desde Drive</button><button class="btn" data-act="dr-desc">Desconectar Drive</button></div>';
+  return '<p class="note" style="margin-top:0">Tus datos viven solo en este iPhone. Conecta tu carpeta de Google Drive una sola vez y las copias se guardarán allí solas.</p><div class="add" style="margin-top:.6rem"><label class="f" style="flex:1 1 220px"><span>Código de conexión de Google Drive</span><input id="drcode" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec#…"></label><button class="btn" data-act="dr-con">Conectar</button></div>'+m;
+}
 function backupCard(){
   var d=dias(S.copia);
-  return '<div class="card"><h2 class="ttl">Copia de seguridad<small>'+(d==null?'Sin copias':'Última: hace '+d+(d===1?' día':' días'))+'</small></h2><p class="note" style="margin-top:0">Tus datos viven solo en este iPhone. Guarda una copia en Archivos o iCloud de vez en cuando. También sirve para pasarlos a otro móvil.</p><div class="row" style="margin-top:.8rem"><button class="btn pri" data-act="export">Guardar copia</button><label class="btn" style="cursor:pointer">Restaurar copia<input type="file" id="imp" accept="application/json,.json" hidden></label></div><p class="note" id="impmsg"></p></div>';
+  return '<div class="card"><h2 class="ttl">Copia de seguridad<small>'+(d==null?'Sin copias':d===0?'Última: hoy':'Última: hace '+d+(d===1?' día':' días'))+'</small></h2>'+driveBloque()+'<div class="row" style="margin-top:.8rem"><button class="btn pri" data-act="export">'+(drCfg()?'Guardar en Drive':'Guardar copia')+'</button><label class="btn" style="cursor:pointer">Restaurar copia<input type="file" id="imp" accept="application/json,.json" hidden></label></div><p class="note" id="impmsg"></p></div>';
 }
 function agHora(it){return it.h?it.h:'sin hora'}
 function agOrden(a,b){return ((a.it.f||'9999-99-99')+(a.it.h||'99:99')).localeCompare((b.it.f||'9999-99-99')+(b.it.h||'99:99'))}
@@ -810,7 +815,51 @@ function saveSheet(){
   toast('Tarea guardada'+(f?' para el '+fechaCorta(f):' sin fecha')+(h?' a las '+h:'')+'.'+(cf.length?' ⚠ '+cf[0].t:''));
 }
 
+/* ---------- Copia en Google Drive ----------
+   Un conector propio (Google Apps Script, en la cuenta del usuario) recibe la copia y la guarda en la carpeta
+   «Mi Espacio · Memoria». La dirección y la clave del conector se guardan solo en este dispositivo. */
+var DRK='mi-espacio-drive',drMsg='',drBusy=false;
+function drCfg(){try{var c=JSON.parse(localStorage.getItem(DRK)||'null');return c&&c.url&&c.clave?c:null}catch(e){return null}}
+function drSet(code){
+  var m=String(code||'').trim().match(/^(https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec)#([\w-]{16,})$/);
+  if(!m)return false;try{localStorage.setItem(DRK,JSON.stringify({url:m[1],clave:m[2]}));return true}catch(e){return false}
+}
+async function drSubir(){
+  var c=drCfg();if(!c)return {ok:false,error:'sin'};
+  var datos=JSON.stringify(Object.assign({},S,{_adj:adjAll()}));
+  var r=await fetch(c.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({clave:c.clave,fecha:iso(new Date()),datos:datos})});
+  return await r.json();
+}
+async function drBajar(){
+  var c=drCfg();if(!c)return {ok:false,error:'sin'};
+  var r=await fetch(c.url+'?clave='+encodeURIComponent(c.clave));
+  return await r.json();
+}
+async function drGuardar(silencio){
+  if(drBusy)return false;drBusy=true;var ok=false;
+  try{var j=await drSubir();ok=!!(j&&j.ok);drMsg=ok?'Copia guardada en Google Drive ('+fechaHora(new Date())+').':(j&&j.error==='clave'?'Drive no acepta el código de conexión. Vuelve a conectarlo.':'No se pudo guardar en Drive. Inténtalo más tarde.')}
+  catch(e){drMsg='Sin conexión con Google Drive. La copia se hará la próxima vez.'}
+  drBusy=false;
+  if(ok){S.copia=iso(TODAY);save()}
+  if(!silencio||ok)render();
+  if(!silencio)toast(ok?'Copia guardada en Google Drive':drMsg);
+  return ok;
+}
+function fechaHora(d){return d.toLocaleDateString('es-ES',{day:'numeric',month:'short'})+', '+p2(d.getHours())+':'+p2(d.getMinutes())}
+async function drRestaurar(){
+  if(!confirm('¿Sustituir los datos de este dispositivo por la última copia guardada en Google Drive?'))return;
+  var msg;
+  try{
+    var j=await drBajar();
+    if(!j||!j.ok)throw new Error(j&&j.error||'x');
+    var o=JSON.parse(j.datos);if(!o||!o.fin||!o.marca)throw new Error('x');
+    var ad0=o._adj;delete o._adj;S=normalize(o);save();msg='Copia de Google Drive restaurada.';
+    if(ad0&&typeof ad0==='object'){try{localStorage.setItem(ADJK,JSON.stringify(ad0))}catch(e2){msg+=' Los adjuntos no caben en este dispositivo.'}}
+  }catch(e){msg=String(e&&e.message)==='vacio'?'Todavía no hay ninguna copia en Google Drive.':'No se pudo traer la copia de Google Drive.'}
+  drMsg=msg;render();toast(msg);
+}
 async function exportar(){
+  if(drCfg()){if(await drGuardar(false))return}
   var data=JSON.stringify(Object.assign({},S,{_adj:adjAll()})),name='mi-espacio-'+iso(TODAY)+'.json',ok=false;
   try{
     var file=new File([data],name,{type:'application/json'});
@@ -1112,6 +1161,9 @@ main.addEventListener('click',function(e){
     hArm=false;S.hor={};hSel=null;
   }
   else if(a==='export'){exportar();return}
+  else if(a==='dr-con'){var inp=document.getElementById('drcode');if(drSet(inp&&inp.value)){drMsg='Google Drive conectado. Guardando la primera copia…';render();drGuardar(false)}else{drMsg='Ese código no es válido. Pega el código completo de conexión.';render()}return}
+  else if(a==='dr-rest'){drRestaurar();return}
+  else if(a==='dr-desc'){if(confirm('¿Desconectar Google Drive? Las copias que ya están en tu carpeta no se borran.')){try{localStorage.removeItem(DRK)}catch(e){}drMsg='Google Drive desconectado.';render()}return}
   else if(a==='clear-ej'){
     S.ejemplo=false;if(S.fmEx){S.fin.ahorro=0;(S.fmEx||[]).forEach(function(k){delete S.fm[k]});S.fmEx=[];S.deudas=S.deudas.filter(function(x){return !x.ex});S.viajes=S.viajes.filter(function(x){return !x.ex})}else{S.fin={ingresos:0,extra:0,gastos:0,ahorro:0,meses:S.fin.meses||6};S.fm={};S.deudas=[];S.viajes=[]}S.eng.log={};S.ideas=S.ideas.filter(function(x){return !x.ex});S.agenda=S.agenda.filter(function(x){return !x.ex});S.trabajo=S.trabajo.filter(function(x){return !x.ex});S.metas=S.metas.filter(function(x){return !x.ex});(S.horEx||[]).forEach(function(k){delete S.hor[k]});S.horEx=[];S.visto=true;
     S.marca.pilares.forEach(function(p){p.v=0});
@@ -1286,6 +1338,8 @@ window.addEventListener('hashchange',function(){
 /* ---------- Inicio ---------- */
 document.getElementById('hoy').textContent=TODAY.toLocaleDateString('es-ES',{weekday:'long',day:'numeric',month:'long'});
 render();
+/* Copia diaria automática en Google Drive al abrir la app, si está conectada */
+if(drCfg()&&dias(S.copia)!==0)setTimeout(function(){drGuardar(true)},1500);
 setEstado('Guardado en este iPhone');
 document.getElementById('foot').textContent='Mi espacio · Cálculos orientativos';
 try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
